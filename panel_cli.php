@@ -80,14 +80,11 @@ function drawtext_position(string $position): array
 
 function build_video_script(array $stream): string
 {
-    $id = $stream['id'];
     $type = $stream['type'];
     $video = (string)($stream['video_path'] ?? '');
     $streamKey = (string)($stream['stream_key'] ?? '');
     $rtmp = (string)panel_config('rtmp_url');
     $loopArg = $type === 'video_loop' ? '-stream_loop -1' : '';
-    $shortest = '-shortest';
-    $videoBitrate = panel_config('default_video_bitrate', '2200k');
     $audioBitrate = panel_config('default_audio_bitrate', '128k');
 
     return "#!/bin/bash\n" .
@@ -95,15 +92,14 @@ function build_video_script(array $stream): string
         "VIDEO=" . sh_quote($video) . "\n" .
         "STREAM_KEY=" . sh_quote($streamKey) . "\n" .
         "RTMP_URL=" . sh_quote($rtmp) . "\n" .
-        "if [ ! -f \"$VIDEO\" ]; then echo \"Video file not found: $VIDEO\"; exit 1; fi\n" .
+        "if [ ! -f \"\$VIDEO\" ]; then echo \"Video file not found: \$VIDEO\"; exit 1; fi\n" .
         "exec ffmpeg -hide_banner -nostdin -re $loopArg \\\n" .
-        "  -i \"$VIDEO\" \\\n" .
+        "  -i \"\$VIDEO\" \\\n" .
         "  -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 \\\n" .
         "  -map 0:v:0 -map 1:a:0 \\\n" .
         "  -c:v copy \\\n" .
-        "  -c:a aac -b:a " . sh_quote($audioBitrate) . " -ar 44100 \\\n" .
-        "  $shortest \\\n" .
-        "  -f flv \"$RTMP_URL/$STREAM_KEY\"\n";
+        "  -c:a aac -b:a " . sh_quote((string)$audioBitrate) . " -ar 44100 \\\n" .
+        "  -f flv \"\$RTMP_URL/\$STREAM_KEY\"\n";
 }
 
 function build_website_filter(array $stream): string
@@ -158,8 +154,9 @@ function build_website_script(array $stream): string
     $display = ':' . display_number_for($id);
     $filter = build_website_filter($stream);
     $videoBitrate = (string)($stream['video_bitrate'] ?? panel_config('default_video_bitrate', '2200k'));
-    $audioBitrate = panel_config('default_audio_bitrate', '128k');
+    $audioBitrate = (string)panel_config('default_audio_bitrate', '128k');
     $userData = '/tmp/stream-panel-chrome-' . $id;
+    $startDelay = safe_int($stream['start_delay'] ?? 15, 15, 3, 300);
 
     return "#!/bin/bash\n" .
         "set -e\n" .
@@ -169,28 +166,29 @@ function build_website_script(array $stream): string
         "DISPLAY_NUM=" . sh_quote($display) . "\n" .
         "WIDTH=" . sh_quote((string)$width) . "\n" .
         "HEIGHT=" . sh_quote((string)$height) . "\n" .
+        "START_DELAY=" . sh_quote((string)$startDelay) . "\n" .
         "USER_DATA_DIR=" . sh_quote($userData) . "\n" .
-        "FILTER=$(cat <<'FILTEREOF'\n" . $filter . "\nFILTEREOF\n)\n" .
-        "BROWSER_BIN=$(command -v chromium || command -v chromium-browser || command -v google-chrome || command -v google-chrome-stable || true)\n" .
-        "if [ -z \"$BROWSER_BIN\" ]; then echo \"No Chromium/Chrome browser found\"; exit 1; fi\n" .
-        "pkill -f \"Xvfb $DISPLAY_NUM\" 2>/dev/null || true\n" .
-        "pkill -f \"$USER_DATA_DIR\" 2>/dev/null || true\n" .
-        "rm -rf \"$USER_DATA_DIR\"\n" .
-        "Xvfb \"$DISPLAY_NUM\" -screen 0 \"${WIDTH}x${HEIGHT}x24\" &\n" .
-        "XVFB_PID=$!\n" .
-        "cleanup() { kill $XVFB_PID 2>/dev/null || true; pkill -f \"$USER_DATA_DIR\" 2>/dev/null || true; }\n" .
+        "FILTER=\$(cat <<'FILTEREOF'\n" . $filter . "\nFILTEREOF\n)\n" .
+        "BROWSER_BIN=\$(command -v chromium || command -v chromium-browser || command -v google-chrome || command -v google-chrome-stable || true)\n" .
+        "if [ -z \"\$BROWSER_BIN\" ]; then echo \"No Chromium/Chrome browser found\"; exit 1; fi\n" .
+        "pkill -f \"Xvfb \$DISPLAY_NUM\" 2>/dev/null || true\n" .
+        "pkill -f \"\$USER_DATA_DIR\" 2>/dev/null || true\n" .
+        "rm -rf \"\$USER_DATA_DIR\"\n" .
+        "Xvfb \"\$DISPLAY_NUM\" -screen 0 \"\${WIDTH}x\${HEIGHT}x24\" &\n" .
+        "XVFB_PID=\$!\n" .
+        "cleanup() { kill \$XVFB_PID 2>/dev/null || true; pkill -f \"\$USER_DATA_DIR\" 2>/dev/null || true; }\n" .
         "trap cleanup EXIT\n" .
         "sleep 3\n" .
-        "export DISPLAY=\"$DISPLAY_NUM\"\n" .
-        "\"$BROWSER_BIN\" --no-sandbox --disable-gpu --disable-dev-shm-usage --autoplay-policy=no-user-gesture-required --window-size=\"${WIDTH},${HEIGHT}\" --user-data-dir=\"$USER_DATA_DIR\" --kiosk \"$URL\" &\n" .
-        "sleep 15\n" .
+        "export DISPLAY=\"\$DISPLAY_NUM\"\n" .
+        "\"\$BROWSER_BIN\" --no-sandbox --disable-gpu --disable-dev-shm-usage --autoplay-policy=no-user-gesture-required --window-size=\"\${WIDTH},\${HEIGHT}\" --user-data-dir=\"\$USER_DATA_DIR\" --kiosk \"\$URL\" &\n" .
+        "sleep \"\$START_DELAY\"\n" .
         "exec ffmpeg -hide_banner -nostdin \\\n" .
-        "  -f x11grab -video_size \"${WIDTH}x${HEIGHT}\" -framerate 30 -i \"${DISPLAY_NUM}.0\" \\\n" .
+        "  -f x11grab -video_size \"\${WIDTH}x\${HEIGHT}\" -framerate 30 -i \"\${DISPLAY_NUM}.0\" \\\n" .
         "  -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 \\\n" .
-        "  -vf \"$FILTER\" \\\n" .
+        "  -vf \"\$FILTER\" \\\n" .
         "  -c:v libx264 -preset veryfast -b:v " . sh_quote($videoBitrate) . " -maxrate " . sh_quote($videoBitrate) . " -bufsize 4400k -r 30 -g 60 \\\n" .
         "  -c:a aac -b:a " . sh_quote($audioBitrate) . " -ar 44100 \\\n" .
-        "  -f flv \"$RTMP_URL/$STREAM_KEY\"\n";
+        "  -f flv \"\$RTMP_URL/\$STREAM_KEY\"\n";
 }
 
 function build_start_script(array $stream): string
@@ -329,14 +327,10 @@ try {
         system('systemctl disable ' . escapeshellarg($service) . ' >/dev/null 2>&1');
         @unlink('/etc/systemd/system/' . $service);
         system('systemctl daemon-reload >/dev/null 2>&1');
-        $dir = stream_dir_for($id);
-        if (is_dir($dir)) {
-            system('rm -rf ' . escapeshellarg($dir));
-        }
-        out_json(['ok' => true, 'message' => 'Service deleted']);
+        out_json(['ok' => true, 'message' => 'Stream service deleted']);
     }
 
-    cli_fail('Unknown command: ' . $cmd);
+    cli_fail('Unknown command');
 } catch (Throwable $e) {
-    cli_fail($e->getMessage(), 1);
+    cli_fail($e->getMessage());
 }

@@ -199,6 +199,7 @@ try {
             $stream['overlay_text'] = trim(strip_tags((string)($_POST['overlay_text'] ?? '')));
             $stream['overlay_position'] = in_array(($_POST['overlay_position'] ?? ''), ['top-left', 'top-right', 'bottom-left', 'bottom-right'], true) ? $_POST['overlay_position'] : 'top-left';
             $stream['overlay_size'] = max(16, min(96, (int)($_POST['overlay_size'] ?? 34)));
+            $stream['start_delay'] = max(3, min(300, (int)($_POST['start_delay'] ?? 15)));
             $stream['video_bitrate'] = panel_config('default_video_bitrate', '2200k');
         }
 

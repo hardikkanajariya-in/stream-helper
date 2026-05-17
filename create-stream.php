@@ -100,6 +100,24 @@ $uploads = uploaded_videos();
                         <label class="mb-2 block text-sm font-medium text-slate-300">Height</label>
                         <input name="height" id="height" type="number" value="720" min="360" max="1920" class="input-premium">
                     </div>
+                    <div class="md:col-span-2 rounded-2xl border border-amber-400/20 bg-amber-500/10 p-4 text-sm text-amber-100">
+                        <strong>Note:</strong> Website preview below is only for crop planning. If the website blocks iframe preview, use browser screenshot/manual values. The final stream is captured by Chromium on the VPS.
+                    </div>
+                    <div>
+                        <label class="mb-2 block text-sm font-medium text-slate-300">Browser load delay before stream starts</label>
+                        <input name="start_delay" id="start_delay" type="number" value="15" min="3" max="300" class="input-premium">
+                        <p class="mt-2 text-xs text-slate-500">Useful for heavy pages. The browser loads first, then FFmpeg starts streaming.</p>
+                    </div>
+                    <div>
+                        <label class="mb-2 block text-sm font-medium text-slate-300">Crop ratio helper</label>
+                        <select id="crop_ratio" class="select-premium">
+                            <option value="free">Free crop</option>
+                            <option value="16:9">16:9 horizontal</option>
+                            <option value="9:16">9:16 vertical</option>
+                            <option value="1:1">1:1 square</option>
+                            <option value="4:5">4:5 portrait</option>
+                        </select>
+                    </div>
                     <label class="md:col-span-2 flex items-center gap-3 rounded-2xl border border-slate-700/50 bg-slate-950/40 p-4">
                         <input type="checkbox" name="crop_enabled" id="crop_enabled" value="1" class="h-5 w-5 rounded border-slate-600 bg-slate-900 text-cyan-500">
                         <span>
@@ -132,15 +150,20 @@ $uploads = uploaded_videos();
 
                 <div class="mt-6">
                     <div class="mb-3 flex items-center justify-between">
-                        <h3 class="font-bold">Preview / crop guide</h3>
-                        <button type="button" class="btn-soft" id="load-preview">Load Preview</button>
+                        <h3 class="font-bold">Interactive crop editor</h3>
+                        <button type="button" class="btn-soft" id="load-preview">Load Website Preview</button>
                     </div>
                     <div class="preview-shell" id="preview-shell">
                         <iframe id="site-preview" src="about:blank" referrerpolicy="no-referrer"></iframe>
-                        <div id="crop-box" class="crop-box hidden"></div>
+                        <div id="crop-box" class="crop-box hidden">
+                            <span class="crop-handle crop-handle-nw"></span>
+                            <span class="crop-handle crop-handle-ne"></span>
+                            <span class="crop-handle crop-handle-sw"></span>
+                            <span class="crop-handle crop-handle-se"></span>
+                        </div>
                         <div id="overlay-preview" class="overlay-preview hidden">Overlay</div>
                     </div>
-                    <p class="mt-2 text-xs text-slate-500">Some websites block iframe preview. The VPS browser capture can still work even if preview is blank.</p>
+                    <p class="mt-2 text-xs text-slate-500">Drag the cyan box to crop. Resize from corners. The numeric crop fields update automatically. Some websites block iframe preview; VPS capture can still work.</p>
                 </div>
             </div>
 
