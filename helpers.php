@@ -1,126 +1,89 @@
 <?php
+declare(strict_types=1);
 require_once __DIR__ . '/config.php';
 
-if (PHP_SAPI !== 'cli') {
-    session_name(panel_config('session_name'));
-    if (session_status() !== PHP_SESSION_ACTIVE) {
-        session_start();
-    }
+function json_response(array $data, int $status = 200): void
+{
+    http_response_code($status);
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+    exit;
 }
 
-function ensure_runtime_files(): void
+function ensure_runtime_dirs(): void
 {
-    foreach ([panel_config('data_dir'), panel_config('logs_dir')] as $dir) {
+    foreach ([DATA_DIR, LOG_DIR, YOUTUBE_ROOT, YOUTUBE_UPLOADS, YOUTUBE_STREAMS, YOUTUBE_LOGS] as $dir) {
         if (!is_dir($dir)) {
             @mkdir($dir, 0775, true);
         }
     }
-    if (!file_exists(panel_config('streams_file'))) {
-        @file_put_contents(panel_config('streams_file'), "[]\n");
+    if (!file_exists(STREAMS_FILE)) {
+        file_put_contents(STREAMS_FILE, "[]\n");
     }
 }
 
-function e(mixed $value): string
+function read_json_file(string $file, array $default = []): array
 {
-    return htmlspecialchars((string)$value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
-}
-
-function panel_log(string $message, array $context = []): void
-{
-    $line = '[' . date('Y-m-d H:i:s') . '] ' . $message;
-    if ($context) {
-        $line .= ' ' . json_encode($context, JSON_UNESCAPED_SLASHES);
+    if (!file_exists($file)) {
+        return $default;
     }
-    $line .= PHP_EOL;
-    @file_put_contents(panel_config('panel_log_file'), $line, FILE_APPEND | LOCK_EX);
-}
-
-function is_logged_in(): bool
-{
-    return !empty($_SESSION['logged_in']);
-}
-
-function require_login(): void
-{
-    if (!is_logged_in()) {
-        header('Location: /login.php');
-        exit;
+    $raw = file_get_contents($file);
+    if ($raw === false || trim($raw) === '') {
+        return $default;
     }
+    $decoded = json_decode($raw, true);
+    return is_array($decoded) ? $decoded : $default;
 }
 
-function login_attempt(string $password): bool
+function write_json_file(string $file, array $data): void
 {
-    if (hash_equals((string)panel_config('panel_password'), $password)) {
-        session_regenerate_id(true);
-        $_SESSION['logged_in'] = true;
-        $_SESSION['login_time'] = time();
-        $_SESSION['csrf_token'] = bin2hex(random_bytes(24));
-        panel_log('Login success');
-        return true;
+    $tmp = $file . '.tmp';
+    file_put_contents($tmp, json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
+    rename($tmp, $file);
+}
+
+function bytes_human(float $bytes): string
+{
+    $units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    $i = 0;
+    while ($bytes >= 1024 && $i < count($units) - 1) {
+        $bytes /= 1024;
+        $i++;
     }
-    panel_log('Login failed');
-    return false;
+    return ($i === 0 ? (string)(int)$bytes : number_format($bytes, 1)) . ' ' . $units[$i];
 }
 
-function logout_user(): void
+function run_cmd(array $cmd, int $timeout = 30): array
 {
-    $_SESSION = [];
-    if (ini_get('session.use_cookies')) {
-        $params = session_get_cookie_params();
-        setcookie(session_name(), '', time() - 42000, $params['path'], $params['domain'], $params['secure'], $params['httponly']);
-    }
-    session_destroy();
+    $escaped = array_map('escapeshellarg', $cmd);
+    $command = implode(' ', $escaped) . ' 2>&1';
+    $output = [];
+    $code = 0;
+    exec($command, $output, $code);
+    return ['code' => $code, 'output' => implode("\n", $output)];
 }
 
-function csrf_token(): string
+function safe_id(string $name): string
 {
-    if (empty($_SESSION['csrf_token'])) {
-        $_SESSION['csrf_token'] = bin2hex(random_bytes(24));
-    }
-    return $_SESSION['csrf_token'];
-}
-
-function verify_csrf(): void
-{
-    $token = $_SERVER['HTTP_X_CSRF_TOKEN'] ?? ($_POST['csrf_token'] ?? '');
-    if (!$token || !hash_equals(csrf_token(), $token)) {
-        json_response(['ok' => false, 'error' => 'Invalid CSRF token'], 419);
-    }
-}
-
-function json_response(array $data, int $status = 200): never
-{
-    http_response_code($status);
-    header('Content-Type: application/json; charset=utf-8');
-    echo json_encode($data, JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT);
-    exit;
+    $id = strtolower(trim($name));
+    $id = preg_replace('/[^a-z0-9]+/', '-', $id) ?: 'stream';
+    $id = trim($id, '-');
+    return $id . '-' . substr(bin2hex(random_bytes(4)), 0, 8);
 }
 
 function load_streams(): array
 {
-    ensure_runtime_files();
-    $file = panel_config('streams_file');
-    $raw = @file_get_contents($file);
-    $data = json_decode($raw ?: '[]', true);
-    if (!is_array($data)) {
-        return [];
-    }
-    return array_values(array_filter($data, 'is_array'));
+    ensure_runtime_dirs();
+    return read_json_file(STREAMS_FILE, []);
 }
 
-function save_streams(array $streams): bool
+function save_streams(array $streams): void
 {
-    ensure_runtime_files();
-    $file = panel_config('streams_file');
-    $tmp = $file . '.tmp';
-    $json = json_encode(array_values($streams), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . PHP_EOL;
-    if (@file_put_contents($tmp, $json, LOCK_EX) === false) {
-        return false;
-    }
-    return @rename($tmp, $file);
+    ensure_runtime_dirs();
+    write_json_file(STREAMS_FILE, array_values($streams));
 }
 
-function get_stream_by_id(string $id): ?array
+function stream_by_id(string $id): ?array
 {
     foreach (load_streams() as $stream) {
         if (($stream['id'] ?? '') === $id) {
@@ -130,250 +93,115 @@ function get_stream_by_id(string $id): ?array
     return null;
 }
 
-function replace_stream(array $stream): bool
+function mask_stream_key(string $key): string
 {
-    $streams = load_streams();
-    $found = false;
-    foreach ($streams as $index => $item) {
-        if (($item['id'] ?? '') === $stream['id']) {
-            $streams[$index] = $stream;
-            $found = true;
-            break;
-        }
-    }
-    if (!$found) {
-        $streams[] = $stream;
-    }
-    return save_streams($streams);
-}
-
-function delete_stream_from_json(string $id): bool
-{
-    $streams = array_values(array_filter(load_streams(), fn($s) => ($s['id'] ?? '') !== $id));
-    return save_streams($streams);
-}
-
-function slugify_stream_id(string $name): string
-{
-    $slug = strtolower(trim($name));
-    $slug = preg_replace('/[^a-z0-9]+/i', '-', $slug);
-    $slug = trim($slug, '-');
-    if ($slug === '') {
-        $slug = 'stream-' . date('YmdHis');
-    }
-    $base = substr($slug, 0, 48);
-    $slug = $base;
-    $existing = array_column(load_streams(), 'id');
-    $i = 2;
-    while (in_array($slug, $existing, true)) {
-        $slug = substr($base, 0, 42) . '-' . $i;
-        $i++;
-    }
-    return $slug;
-}
-
-function valid_stream_id(string $id): bool
-{
-    return (bool)preg_match('/^[a-z0-9][a-z0-9_-]{0,63}$/', $id);
-}
-
-function mask_stream_key(?string $key): string
-{
-    $key = (string)$key;
     if (strlen($key) <= 8) {
         return '****';
     }
     return substr($key, 0, 4) . '-****-****-' . substr($key, -4);
 }
 
-function cli_command(array $args): array
+function normalize_path(string $path): string
 {
-    $cmd = 'sudo -n /usr/local/bin/stream-panel-cli';
-    foreach ($args as $arg) {
-        $cmd .= ' ' . escapeshellarg((string)$arg);
-    }
-    $output = [];
-    $code = 0;
-    exec($cmd . ' 2>&1', $output, $code);
-    return ['code' => $code, 'output' => implode("\n", $output)];
+    $path = trim($path);
+    if ($path === '') return '';
+    $real = realpath($path);
+    return $real !== false ? $real : $path;
 }
 
-function cli_json(array $args): array
+function path_starts_with(string $path, string $prefix): bool
 {
-    $res = cli_command($args);
-    $json = json_decode($res['output'], true);
-    if (!is_array($json)) {
-        return ['ok' => false, 'error' => trim($res['output']) ?: 'Command failed', 'code' => $res['code']];
-    }
-    $json['code'] = $res['code'];
-    return $json;
+    $path = rtrim(normalize_path($path), '/');
+    $prefix = rtrim(normalize_path($prefix), '/');
+    return $path === $prefix || str_starts_with($path . '/', $prefix . '/');
 }
 
-function human_bytes(float $bytes, int $precision = 1): string
+function is_protected_path(string $path): bool
 {
-    $units = ['B', 'KB', 'MB', 'GB', 'TB'];
-    $bytes = max(0, $bytes);
-    $pow = $bytes > 0 ? min((int)floor(log($bytes, 1024)), count($units) - 1) : 0;
-    $value = $bytes / (1024 ** $pow);
-    return round($value, $precision) . ' ' . $units[$pow];
-}
-
-function read_cpu_sample(): array
-{
-    $line = trim(explode("\n", file_get_contents('/proc/stat'))[0] ?? '');
-    $parts = preg_split('/\s+/', $line);
-    array_shift($parts);
-    $values = array_map('intval', $parts);
-    $idle = ($values[3] ?? 0) + ($values[4] ?? 0);
-    $total = array_sum($values);
-    return ['idle' => $idle, 'total' => $total];
-}
-
-function read_net_sample(): array
-{
-    $rx = 0;
-    $tx = 0;
-    $lines = @file('/proc/net/dev') ?: [];
-    foreach ($lines as $line) {
-        if (!str_contains($line, ':')) {
-            continue;
+    $path = rtrim(normalize_path($path), '/') ?: '/';
+    foreach (STORAGE_PROTECTED_PATHS as $protected) {
+        $protectedNorm = rtrim(normalize_path($protected), '/') ?: '/';
+        if ($path === $protectedNorm || ($protectedNorm !== '/' && str_starts_with($path . '/', $protectedNorm . '/'))) {
+            return true;
         }
-        [$iface, $data] = array_map('trim', explode(':', $line, 2));
-        if ($iface === 'lo') {
-            continue;
-        }
-        $cols = preg_split('/\s+/', $data);
-        $rx += (int)($cols[0] ?? 0);
-        $tx += (int)($cols[8] ?? 0);
-    }
-    return ['rx' => $rx, 'tx' => $tx];
-}
-
-function read_memory(): array
-{
-    $raw = @file('/proc/meminfo') ?: [];
-    $mem = [];
-    foreach ($raw as $line) {
-        if (preg_match('/^([A-Za-z_()]+):\s+(\d+)/', $line, $m)) {
-            $mem[$m[1]] = (int)$m[2] * 1024;
+        if ($protectedNorm === '/' && $path === '/') {
+            return true;
         }
     }
-    $total = $mem['MemTotal'] ?? 1;
-    $available = $mem['MemAvailable'] ?? ($mem['MemFree'] ?? 0);
-    $used = max(0, $total - $available);
+    return false;
+}
+
+function is_delete_allowed(string $path): bool
+{
+    $path = normalize_path($path);
+    if ($path === '' || !file_exists($path) || is_protected_path($path)) {
+        return false;
+    }
+    foreach (DELETE_ALLOWED_PREFIXES as $prefix) {
+        if (path_starts_with($path, $prefix)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function disk_overview(): array
+{
+    $total = (float) disk_total_space('/');
+    $free = (float) disk_free_space('/');
+    $used = max(0, $total - $free);
     return [
-        'total' => $total,
-        'used' => $used,
-        'available' => $available,
-        'percent' => round(($used / max(1, $total)) * 100, 1),
+        'total_bytes' => $total,
+        'used_bytes' => $used,
+        'free_bytes' => $free,
+        'used_human' => bytes_human($used),
+        'free_human' => bytes_human($free),
+        'total_human' => bytes_human($total),
+        'used_percent' => $total > 0 ? round(($used / $total) * 100, 1) : 0,
     ];
 }
 
-function read_uptime(): string
+function service_name_for_stream(string $id): string
 {
-    $raw = @file_get_contents('/proc/uptime');
-    $seconds = (int)floatval(explode(' ', trim($raw ?: '0'))[0] ?? 0);
-    $days = intdiv($seconds, 86400);
-    $hours = intdiv($seconds % 86400, 3600);
-    $minutes = intdiv($seconds % 3600, 60);
-    if ($days > 0) {
-        return $days . 'd ' . $hours . 'h';
-    }
-    if ($hours > 0) {
-        return $hours . 'h ' . $minutes . 'm';
-    }
-    return $minutes . 'm';
+    return 'stream-panel-' . preg_replace('/[^a-zA-Z0-9_-]/', '-', $id) . '.service';
 }
 
-function get_metrics(): array
+function shell_script_for_stream(array $stream): string
 {
-    ensure_runtime_files();
-    $now = microtime(true);
-    $cpu = read_cpu_sample();
-    $net = read_net_sample();
-    $cacheFile = panel_config('metrics_file');
-    $old = json_decode(@file_get_contents($cacheFile) ?: '{}', true);
-    if (!is_array($old)) {
-        $old = [];
-    }
+    $key = $stream['stream_key'] ?? '';
+    $type = $stream['type'] ?? 'video_loop';
+    $rtmp = 'rtmp://a.rtmp.youtube.com/live2/' . $key;
+    $log = YOUTUBE_LOGS . '/' . ($stream['id'] ?? 'stream') . '.log';
+    $video = $stream['video_path'] ?? '';
+    $website = $stream['website_url'] ?? '';
 
-    $cpuPercent = 0.0;
-    if (isset($old['cpu']['total'], $old['cpu']['idle'])) {
-        $totalDiff = $cpu['total'] - (int)$old['cpu']['total'];
-        $idleDiff = $cpu['idle'] - (int)$old['cpu']['idle'];
-        if ($totalDiff > 0) {
-            $cpuPercent = round((1 - ($idleDiff / $totalDiff)) * 100, 1);
+    if ($type === 'single_video') {
+        return "#!/usr/bin/env bash\nset -euo pipefail\nexec ffmpeg -hide_banner -re -i " . escapeshellarg($video) . " -c:v copy -c:a aac -b:a 128k -ar 44100 -f flv " . escapeshellarg($rtmp) . " >> " . escapeshellarg($log) . " 2>&1\n";
+    }
+    if ($type === 'website') {
+        $width = (int)($stream['width'] ?? 1280);
+        $height = (int)($stream['height'] ?? 720);
+        $display = ':' . (int)($stream['display'] ?? 97);
+        $overlay = $stream['overlay_text'] ?? '';
+        $crop = $stream['crop'] ?? [];
+        $cropFilter = '';
+        if (!empty($crop['w']) && !empty($crop['h'])) {
+            $cropFilter = 'crop=' . (int)$crop['w'] . ':' . (int)$crop['h'] . ':' . (int)($crop['x'] ?? 0) . ':' . (int)($crop['y'] ?? 0) . ',';
         }
+        $draw = '';
+        if ($overlay !== '') {
+            $safeText = str_replace(["'", ':'], ['\\\\\'', '\\:'], $overlay);
+            $draw = "drawtext=text='" . $safeText . "':x=40:y=40:fontsize=36:fontcolor=white:box=1:boxcolor=black@0.45,";
+        }
+        $vf = rtrim($cropFilter . $draw . 'format=yuv420p', ',');
+        return "#!/usr/bin/env bash\nset -euo pipefail\nBROWSER_BIN=\$(command -v chromium || command -v chromium-browser || command -v google-chrome || true)\nif [ -z \"\$BROWSER_BIN\" ]; then echo 'Chromium not found' >&2; exit 1; fi\nXvfb " . escapeshellarg($display) . " -screen 0 {$width}x{$height}x24 >/tmp/xvfb-" . ($stream['id'] ?? 'stream') . ".log 2>&1 &\nXVFB_PID=\$!\ntrap 'kill \$XVFB_PID 2>/dev/null || true' EXIT\nsleep 2\nDISPLAY=" . escapeshellarg($display) . " \"\$BROWSER_BIN\" --no-sandbox --disable-dev-shm-usage --autoplay-policy=no-user-gesture-required --window-size={$width},{$height} --kiosk " . escapeshellarg($website) . " >/tmp/chrome-" . ($stream['id'] ?? 'stream') . ".log 2>&1 &\nsleep " . (int)($stream['start_delay'] ?? 10) . "\nexec ffmpeg -hide_banner -f x11grab -draw_mouse 0 -r 30 -s {$width}x{$height} -i " . escapeshellarg($display . '.0') . " -f lavfi -i anullsrc=channel_layout=stereo:sample_rate=44100 -vf " . escapeshellarg($vf) . " -c:v libx264 -preset veryfast -b:v 2500k -maxrate 2500k -bufsize 5000k -pix_fmt yuv420p -g 60 -c:a aac -b:a 128k -f flv " . escapeshellarg($rtmp) . " >> " . escapeshellarg($log) . " 2>&1\n";
     }
-
-    $downloadSpeed = 0.0;
-    $uploadSpeed = 0.0;
-    if (isset($old['net']['rx'], $old['net']['tx'], $old['time'])) {
-        $dt = max(0.1, $now - (float)$old['time']);
-        $downloadSpeed = max(0, ($net['rx'] - (int)$old['net']['rx']) / $dt);
-        $uploadSpeed = max(0, ($net['tx'] - (int)$old['net']['tx']) / $dt);
-    }
-
-    @file_put_contents($cacheFile, json_encode(['time' => $now, 'cpu' => $cpu, 'net' => $net]), LOCK_EX);
-
-    $memory = read_memory();
-    $diskTotal = @disk_total_space('/') ?: 1;
-    $diskFree = @disk_free_space('/') ?: 0;
-    $diskUsed = max(0, $diskTotal - $diskFree);
-
-    $ffmpegCount = 0;
-    exec('pgrep -fc ffmpeg 2>/dev/null', $pgrepOut, $pgrepCode);
-    if ($pgrepCode === 0 && isset($pgrepOut[0])) {
-        $ffmpegCount = (int)$pgrepOut[0];
-    }
-
-    return [
-        'cpu' => $cpuPercent,
-        'ram' => [
-            'percent' => $memory['percent'],
-            'used' => human_bytes($memory['used']),
-            'total' => human_bytes($memory['total']),
-        ],
-        'disk' => [
-            'percent' => round(($diskUsed / max(1, $diskTotal)) * 100, 1),
-            'used' => human_bytes($diskUsed),
-            'total' => human_bytes($diskTotal),
-        ],
-        'network' => [
-            'upload_bps' => round($uploadSpeed),
-            'download_bps' => round($downloadSpeed),
-            'upload' => human_bytes($uploadSpeed) . '/s',
-            'download' => human_bytes($downloadSpeed) . '/s',
-        ],
-        'uptime' => read_uptime(),
-        'ffmpeg_count' => $ffmpegCount,
-        'time' => date('H:i:s'),
-    ];
+    return "#!/usr/bin/env bash\nset -euo pipefail\nexec ffmpeg -hide_banner -re -stream_loop -1 -i " . escapeshellarg($video) . " -c:v copy -c:a aac -b:a 128k -ar 44100 -f flv " . escapeshellarg($rtmp) . " >> " . escapeshellarg($log) . " 2>&1\n";
 }
 
-function uploaded_videos(): array
+function systemd_unit_for_stream(array $stream): string
 {
-    $dir = panel_config('engine_uploads_dir');
-    if (!is_dir($dir)) {
-        return [];
-    }
-    $files = glob($dir . '/*.mp4') ?: [];
-    usort($files, fn($a, $b) => filemtime($b) <=> filemtime($a));
-    return array_map(fn($path) => [
-        'name' => basename($path),
-        'path' => $path,
-        'size' => human_bytes(filesize($path) ?: 0),
-        'modified' => date('Y-m-d H:i', filemtime($path) ?: time()),
-    ], $files);
+    $id = $stream['id'];
+    $script = YOUTUBE_STREAMS . '/' . $id . '/start.sh';
+    return "[Unit]\nDescription=Stream Panel YouTube Stream {$id}\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\nWorkingDirectory=" . YOUTUBE_STREAMS . "/{$id}\nExecStart={$script}\nRestart=on-failure\nRestartSec=8\nKillSignal=SIGINT\nTimeoutStopSec=20\n\n[Install]\nWantedBy=multi-user.target\n";
 }
-
-function status_label_class(string $status): string
-{
-    return match ($status) {
-        'running' => 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
-        'failed' => 'bg-rose-500/15 text-rose-300 border-rose-500/30',
-        default => 'bg-slate-500/15 text-slate-300 border-slate-500/30',
-    };
-}
-
-ensure_runtime_files();

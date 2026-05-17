@@ -1,123 +1,71 @@
-#!/bin/bash
+#!/usr/bin/env bash
 set -euo pipefail
 
-APP_DIR="/var/www/stream-panel"
-ENGINE_DIR="/opt/stream-panel"
-RELEASE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PANEL_DOMAIN="${PANEL_DOMAIN:-_}"
-PANEL_PASSWORD_VALUE="${PANEL_PASSWORD:-change-me-hardik}"
-PHP_SOCKET="$(ls /run/php/php*-fpm.sock 2>/dev/null | sort -V | tail -n 1 || true)"
+PANEL_PASSWORD="${PANEL_PASSWORD:-}"
+SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+DEST_DIR="/var/www/stream-panel"
+PHP_VERSION="8.3"
 
-echo "========================================"
-echo " Stream Panel Deploy"
-echo "========================================"
-echo "Release: $RELEASE_DIR"
-echo "App:     $APP_DIR"
-echo "Domain:  $PANEL_DOMAIN"
-
-if [ "${EUID}" -ne 0 ]; then
-  echo "Run as root or with sudo."
+if [ "$(id -u)" -ne 0 ]; then
+  echo "Run as root or with sudo"
   exit 1
 fi
 
-echo "[1/9] Installing packages..."
-apt-get update -y
-DEBIAN_FRONTEND=noninteractive apt-get install -y nginx php-fpm php-cli php-mbstring ffmpeg curl htop rsync sudo cron xvfb fonts-dejavu-core
-if ! command -v chromium >/dev/null 2>&1 && ! command -v chromium-browser >/dev/null 2>&1; then
-  DEBIAN_FRONTEND=noninteractive apt-get install -y chromium || DEBIAN_FRONTEND=noninteractive apt-get install -y chromium-browser || true
-fi
+apt-get update
+apt-get install -y nginx php${PHP_VERSION}-cli php${PHP_VERSION}-fpm php${PHP_VERSION}-curl php${PHP_VERSION}-mbstring php${PHP_VERSION}-xml php${PHP_VERSION}-zip unzip ffmpeg sudo util-linux
+systemctl enable --now php${PHP_VERSION}-fpm nginx
 
-PHP_SOCKET="$(ls /run/php/php*-fpm.sock 2>/dev/null | sort -V | tail -n 1 || true)"
-if [ -z "$PHP_SOCKET" ]; then
-  echo "Could not find PHP-FPM socket in /run/php."
-  exit 1
-fi
-
-echo "[2/9] Creating directories..."
-mkdir -p "$APP_DIR" "$ENGINE_DIR/uploads" "$ENGINE_DIR/streams" "$ENGINE_DIR/logs"
-mkdir -p "$APP_DIR/data" "$APP_DIR/logs"
-
-echo "[3/9] Copying app files..."
+mkdir -p "$DEST_DIR" /opt/youtube-live/{uploads,streams,logs}
 rsync -a --delete \
-  --exclude '/data/' \
-  --exclude '/logs/' \
-  --exclude '/config.local.php' \
-  --exclude '/.git/' \
-  --exclude '/.github/' \
-  "$RELEASE_DIR/" "$APP_DIR/"
+  --exclude 'config.local.php' \
+  --exclude 'data/streams.json' \
+  --exclude 'data/storage_scan_status.json' \
+  --exclude 'data/storage_scan_result.json' \
+  --exclude 'data/storage_large_files.json' \
+  "$SRC_DIR/" "$DEST_DIR/"
 
-if [ ! -f "$APP_DIR/config.local.php" ]; then
-  echo "[4/9] Creating config.local.php..."
-  cat > "$APP_DIR/config.local.php" <<PHP
+mkdir -p "$DEST_DIR/data" "$DEST_DIR/logs"
+[ -f "$DEST_DIR/data/streams.json" ] || echo '[]' > "$DEST_DIR/data/streams.json"
+
+if [ -n "$PANEL_PASSWORD" ] && [ ! -f "$DEST_DIR/config.local.php" ]; then
+  cat > "$DEST_DIR/config.local.php" <<PHP
 <?php
-return [
-    'owner_name' => 'Hardik',
-    'panel_password' => '$PANEL_PASSWORD_VALUE',
-];
+const LOCAL_PANEL_PASSWORD = '$(printf "%s" "$PANEL_PASSWORD" | sed "s/'/\\\\'/g")';
 PHP
-else
-  echo "[4/9] Keeping existing config.local.php."
 fi
 
-if [ ! -f "$APP_DIR/data/streams.json" ]; then
-  echo "[]" > "$APP_DIR/data/streams.json"
-fi
+chown -R www-data:www-data "$DEST_DIR" /opt/youtube-live
+chmod -R 775 "$DEST_DIR/data" "$DEST_DIR/logs" /opt/youtube-live
 
-touch "$APP_DIR/logs/panel.log"
-
-echo "[5/9] Setting permissions..."
-chown -R root:www-data "$APP_DIR"
-chmod -R 755 "$APP_DIR"
-chown -R www-data:www-data "$APP_DIR/data" "$APP_DIR/logs" "$ENGINE_DIR/uploads"
-chmod -R 775 "$APP_DIR/data" "$APP_DIR/logs" "$ENGINE_DIR/uploads"
-chmod -R 755 "$ENGINE_DIR/streams" "$ENGINE_DIR/logs"
-
-cat > "$APP_DIR/.user.ini" <<'INI'
-upload_max_filesize = 2048M
-post_max_size = 2048M
-max_execution_time = 3600
-max_input_time = 3600
-memory_limit = 256M
-INI
-
-echo "[6/9] Installing CLI wrapper and sudo rule..."
-cat > /usr/local/bin/stream-panel-cli <<'SHCLI'
-#!/bin/bash
-exec /usr/bin/php /var/www/stream-panel/panel_cli.php "$@"
-SHCLI
-chmod 755 /usr/local/bin/stream-panel-cli
-
-cat > /etc/sudoers.d/stream-panel <<'SUDOERS'
-www-data ALL=(root) NOPASSWD: /usr/local/bin/stream-panel-cli *
-SUDOERS
+cat > /etc/sudoers.d/stream-panel <<'EOF'
+www-data ALL=(root) NOPASSWD: /usr/bin/php /var/www/stream-panel/panel_cli.php *
+www-data ALL=(root) NOPASSWD: /usr/bin/systemctl start stream-panel-*.service
+www-data ALL=(root) NOPASSWD: /usr/bin/systemctl stop stream-panel-*.service
+EOF
 chmod 440 /etc/sudoers.d/stream-panel
-visudo -cf /etc/sudoers.d/stream-panel >/dev/null
+visudo -cf /etc/sudoers.d/stream-panel
 
-echo "[7/9] Configuring Nginx..."
-cat > /etc/nginx/sites-available/stream-panel.conf <<NGINX
+cat > /etc/cron.d/stream-panel-cleanup <<'EOF'
+0 3 * * * root find /opt/youtube-live/logs -type f -mtime +2 -delete; find /var/www/stream-panel/logs -type f -mtime +2 -delete; journalctl --vacuum-time=2d >/dev/null 2>&1
+EOF
+
+PHP_SOCKET="/run/php/php${PHP_VERSION}-fpm.sock"
+cat > /etc/nginx/sites-available/stream-panel.conf <<EOF
 server {
     listen 80;
     server_name ${PANEL_DOMAIN};
-    root ${APP_DIR};
+    root ${DEST_DIR};
     index index.php;
-
     client_max_body_size 2048M;
 
     location / {
         try_files \$uri \$uri/ /index.php?\$query_string;
     }
 
-    location ~ ^/(data|logs|deploy|\.github)/ {
-        deny all;
-    }
-
-    location ~ ^/(config|config\.local|helpers|auth|panel_cli).*\.php$ {
-        deny all;
-    }
-
-    location ~ /\. {
-        deny all;
-    }
+    location ~ ^/(data|logs|deploy|\.github)/ { deny all; }
+    location ~ ^/(config|config\.local|helpers|auth|panel_cli).*\.php$ { deny all; }
+    location ~ /\. { deny all; }
 
     location ~ \.php$ {
         include snippets/fastcgi-php.conf;
@@ -125,27 +73,10 @@ server {
         fastcgi_read_timeout 3600;
     }
 }
-NGINX
+EOF
 ln -sf /etc/nginx/sites-available/stream-panel.conf /etc/nginx/sites-enabled/stream-panel.conf
 rm -f /etc/nginx/sites-enabled/default
 nginx -t
+systemctl reload nginx
 
-echo "[8/9] Adding log cleanup cron..."
-cat > /etc/cron.d/stream-panel-cleanup <<'CRON'
-0 3 * * * root find /opt/stream-panel/logs /var/www/stream-panel/logs -type f -mtime +2 -delete
-CRON
-chmod 644 /etc/cron.d/stream-panel-cleanup
-
-echo "[9/9] Restarting services and syncing stream services..."
-systemctl enable nginx >/dev/null 2>&1 || true
-systemctl restart nginx
-systemctl restart cron || true
-systemctl restart "$(basename "$PHP_SOCKET" .sock)" 2>/dev/null || systemctl restart php*-fpm 2>/dev/null || true
-/usr/local/bin/stream-panel-cli sync >/dev/null 2>&1 || true
-
-echo "========================================"
-echo " Deploy complete."
-echo " Panel URL: http://${PANEL_DOMAIN}"
-echo " Default password: ${PANEL_PASSWORD_VALUE}"
-echo " Change it in: ${APP_DIR}/config.local.php"
-echo "========================================"
+echo "Done. Open http://${PANEL_DOMAIN}"

@@ -1,45 +1,42 @@
 <?php
-/**
- * Stream Panel configuration.
- * Create config.local.php to override these values.
- */
+declare(strict_types=1);
 
-$panelConfig = [
-    'app_name' => 'Stream Panel',
-    'owner_name' => 'Hardik',
-    'panel_password' => 'change-me-hardik',
-    'session_name' => 'STREAM_PANEL_SESSION',
-    'data_dir' => __DIR__ . '/data',
-    'logs_dir' => __DIR__ . '/logs',
-    'streams_file' => __DIR__ . '/data/streams.json',
-    'metrics_file' => __DIR__ . '/data/metrics-cache.json',
-    'panel_log_file' => __DIR__ . '/logs/panel.log',
-    'engine_dir' => '/opt/stream-panel',
-    'engine_uploads_dir' => '/opt/stream-panel/uploads',
-    'engine_streams_dir' => '/opt/stream-panel/streams',
-    'engine_logs_dir' => '/opt/stream-panel/logs',
-    'rtmp_url' => 'rtmp://a.rtmp.youtube.com/live2',
-    'poll_interval_ms' => 2000,
-    'max_upload_mb' => 2048,
-    'default_width' => 1280,
-    'default_height' => 720,
-    'default_video_bitrate' => '2200k',
-    'default_audio_bitrate' => '128k',
+const PANEL_NAME = 'Stream Control Center';
+const PANEL_USER_NAME = 'Hardik';
+const PANEL_PASSWORD = 'change-this-password';
+
+const PANEL_ROOT = __DIR__;
+const DATA_DIR = PANEL_ROOT . '/data';
+const LOG_DIR = PANEL_ROOT . '/logs';
+const ASSET_DIR = PANEL_ROOT . '/assets';
+
+const YOUTUBE_ROOT = '/opt/youtube-live';
+const YOUTUBE_UPLOADS = YOUTUBE_ROOT . '/uploads';
+const YOUTUBE_STREAMS = YOUTUBE_ROOT . '/streams';
+const YOUTUBE_LOGS = YOUTUBE_ROOT . '/logs';
+
+const STREAMS_FILE = DATA_DIR . '/streams.json';
+const STORAGE_STATUS_FILE = DATA_DIR . '/storage_scan_status.json';
+const STORAGE_RESULT_FILE = DATA_DIR . '/storage_scan_result.json';
+const STORAGE_LARGE_FILES_FILE = DATA_DIR . '/storage_large_files.json';
+
+const STORAGE_MAX_DEPTH = 2;
+const STORAGE_LARGE_FILE_MIN_MB = 100;
+
+const STORAGE_SKIP_PATHS = [
+    '/proc', '/sys', '/dev', '/run', '/snap', '/tmp', '/mnt', '/media', '/lost+found'
 ];
 
-$localConfigFile = __DIR__ . '/config.local.php';
-if (file_exists($localConfigFile)) {
-    $localConfig = require $localConfigFile;
-    if (is_array($localConfig)) {
-        $panelConfig = array_replace_recursive($panelConfig, $localConfig);
-    }
-}
+const STORAGE_PROTECTED_PATHS = [
+    '/', '/bin', '/sbin', '/lib', '/lib64', '/boot', '/etc', '/usr', '/usr/bin', '/usr/sbin',
+    '/var/www/stream-panel', '/var/www/stream-panel/data', '/var/www/stream-panel/config.php',
+    '/var/www/stream-panel/config.local.php'
+];
 
-function panel_config(?string $key = null, mixed $default = null): mixed
-{
-    global $panelConfig;
-    if ($key === null) {
-        return $panelConfig;
-    }
-    return $panelConfig[$key] ?? $default;
+const DELETE_ALLOWED_PREFIXES = [
+    '/opt/youtube-live', '/var/log', '/var/cache/apt', '/tmp', '/home', '/root'
+];
+
+if (file_exists(__DIR__ . '/config.local.php')) {
+    require_once __DIR__ . '/config.local.php';
 }

@@ -3,3 +3,9 @@ data/*.json
 !data/streams.json
 logs/*.log
 .DS_Store
+*.mp3
+*.wav
+/video-builder/_temp
+/video-builder/images
+/video-builder/overlays
+/video-builder/output
